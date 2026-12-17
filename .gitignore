@@ -30,3 +30,6 @@ ios/*.xcworkspace/xcuserdata/
 *.swo
 .env
 .env.local
+
+# Local agent instructions (keep out of public repo)
+AGENTS.md
