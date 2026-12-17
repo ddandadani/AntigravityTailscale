@@ -1,0 +1,10 @@
+{
+  "display_name": "Antigravity Pocket Bridge",
+  "description": "Local loopback HTTP + WebSocket bridge exposing Antigravity conversations, artifacts, ACP sessions, and mobile approvals over Tailscale.",
+  "command": "../../bin/pocketd",
+  "args": ["serve"],
+  "restart_policy": "always",
+  "env": {
+    "POCKETD_LISTEN": "127.0.0.1:7420"
+  }
+}

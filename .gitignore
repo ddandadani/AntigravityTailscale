@@ -1,0 +1,32 @@
+# Binaries & build outputs
+bin/
+dist/
+server/pocketd
+server/pocketd.exe
+plugin/bin/
+server/internal/web/dist/
+
+# Node / Web
+web/node_modules/
+web/dist/
+*.log
+
+# Xcode / iOS
+ios/.build/
+ios/DerivedData/
+ios/build/
+ios/*.xcodeproj/xcuserdata/
+ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+ios/*.xcworkspace/xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+.env
+.env.local

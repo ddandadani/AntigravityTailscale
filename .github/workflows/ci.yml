@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web-and-server:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build & Test Embedded Mobile PWA
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: server/go.sum
+
+      - name: Vet & Run Go Security/Unit Tests
+        working-directory: server
+        shell: bash
+        run: |
+          go vet ./...
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            go test -count=1 -cover ./...
+          else
+            go test -race -count=1 -cover ./...
+          fi
+
+      - name: Smoke Fuzz Parsers & Artifact Confinement
+        if: runner.os == 'Linux'
+        working-directory: server
+        run: |
+          go test -fuzz=FuzzParseTranscriptLine -fuzztime=5s ./internal/adapter/app
+          go test -fuzz=FuzzArtifactPath -fuzztime=5s ./internal/adapter/app
+
+      - name: Build Stripped pocketd Binary
+        working-directory: server
+        shell: bash
+        run: |
+          OUT="../bin/pocketd"
+          if [ "${{ runner.os }}" = "Windows" ]; then OUT="../bin/pocketd.exe"; fi
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$OUT" ./cmd/pocketd

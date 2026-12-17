@@ -1,0 +1,13 @@
+{
+  "name": "antigravity-pocket",
+  "displayName": "Antigravity Pocket",
+  "version": "0.2.0",
+  "description": "Connect your phone browser to Google Antigravity over your private Tailscale tailnet - zero-framework fast mobile PWA, live conversation sync, artifacts, interactive ACP chats, and remote tool approvals.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "How do I set up Antigravity Pocket and connect my phone for the first time?",
+    "Connect a new phone to Antigravity Pocket",
+    "Cut the Antigravity Pocket connection",
+    "Check Antigravity Pocket status and paired devices"
+  ]
+}

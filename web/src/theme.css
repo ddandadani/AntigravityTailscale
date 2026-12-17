@@ -1,0 +1,81 @@
+/*
+ * ============================================================================
+ * Antigravity Pocket - Single-File Theme Tokens (Pure Black & Pure White)
+ * ============================================================================
+ * Want to restyle the entire mobile UI in 30 seconds?
+ * Only edit the CSS custom properties below, then run `make build-web`.
+ *
+ * Defaults to Pure Black (#000000) in dark mode and Pure White (#FFFFFF) in
+ * light mode, automatically following your phone's OS appearance or the
+ * in-session [DARK/LIGHT] toggle (`data-theme="dark" | "light"` on <html>).
+ */
+
+:root {
+  /* Pure Black (OLED Dark Mode - Default) */
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --border: #262626;
+  --border-strong: #ffffff;
+  --text: #ffffff;
+  --muted: #999999;
+  --inv-bg: #ffffff;
+  --inv-text: #000000;
+  --tint: rgba(255, 255, 255, 0.08);
+  --backdrop: rgba(0, 0, 0, 0.78);
+
+  /* Geometry & Typography (change --radius to 4px if you want subtle corners) */
+  --radius: 0px;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --font-body: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --body-size: 13px;
+  --ui-size: 12px;
+  --drawer-w: min(312px, 86vw);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    /* Pure White (High-Contrast Light Mode) */
+    --bg: #ffffff;
+    --surface: #f7f7f7;
+    --surface-2: #efefef;
+    --border: #d8d8d8;
+    --border-strong: #111111;
+    --text: #000000;
+    --muted: #595959;
+    --inv-bg: #000000;
+    --inv-text: #ffffff;
+    --tint: rgba(0, 0, 0, 0.05);
+    --backdrop: rgba(0, 0, 0, 0.45);
+  }
+}
+
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --surface: #f7f7f7;
+  --surface-2: #efefef;
+  --border: #d8d8d8;
+  --border-strong: #111111;
+  --text: #000000;
+  --muted: #595959;
+  --inv-bg: #000000;
+  --inv-text: #ffffff;
+  --tint: rgba(0, 0, 0, 0.05);
+  --backdrop: rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="dark"] {
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --border: #262626;
+  --border-strong: #ffffff;
+  --text: #ffffff;
+  --muted: #999999;
+  --inv-bg: #ffffff;
+  --inv-text: #000000;
+  --tint: rgba(255, 255, 255, 0.08);
+  --backdrop: rgba(0, 0, 0, 0.78);
+}
