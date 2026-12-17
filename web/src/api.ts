@@ -220,6 +220,16 @@ export async function createConversation(input: {
   });
 }
 
+export async function updateConversation(
+  id: string,
+  patch: { model?: string; thinking?: ThinkingLevel; mode?: ExecutionMode }
+) {
+  return request<{ conversation: Conversation }>(
+    `/api/v1/conversations/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) }
+  );
+}
+
 export async function sendMessage(id: string, text: string) {
   return request<{ status: string }>(
     `/api/v1/conversations/${encodeURIComponent(id)}/messages`,
@@ -227,10 +237,15 @@ export async function sendMessage(id: string, text: string) {
   );
 }
 
-export async function continueInACP(id: string, prompt: string, cwd?: string) {
+export async function continueInACP(
+  id: string,
+  prompt: string,
+  cwd?: string,
+  opts?: { model?: string; thinking?: ThinkingLevel; mode?: ExecutionMode }
+) {
   return request<{ conversation: Conversation }>(
     `/api/v1/conversations/${encodeURIComponent(id)}/continue-acp`,
-    { method: "POST", body: JSON.stringify({ prompt, cwd }) }
+    { method: "POST", body: JSON.stringify({ prompt, cwd, ...opts }) }
   );
 }
 

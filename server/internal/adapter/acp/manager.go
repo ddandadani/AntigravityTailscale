@@ -393,6 +393,7 @@ func (m *Manager) SendMessage(ctx context.Context, id, text string) error {
 	h.running = true
 	proc := h.proc
 	acpSessionID := h.acpSessionID
+	convModel := h.conv.Model
 	convSnapshot := h.conv
 	h.mu.Unlock()
 
@@ -418,6 +419,9 @@ func (m *Manager) SendMessage(ctx context.Context, id, text string) error {
 			"prompt": []map[string]any{
 				{"type": "text", "text": text},
 			},
+		}
+		if convModel != "" {
+			params["model"] = convModel
 		}
 		_, err := proc.Call(m.daemonCtx, "session/prompt", params)
 
@@ -531,6 +535,66 @@ func (m *Manager) UpdateConversation(id string, title *string, pinned, starred, 
 	h.conv.UpdatedAt = time.Now().UTC()
 	conv := h.conv
 	h.mu.Unlock()
+
+	_ = m.save()
+	if m.callbacks.OnConversationUpdated != nil {
+		m.callbacks.OnConversationUpdated(conv)
+	}
+	return conv, nil
+}
+
+// UpdateSessionConfig updates an active ACP session's model and/or execution mode mid-conversation.
+// If the live ACP subprocess supports `session/set_model`, it notifies it immediately; otherwise
+// the updated model is carried on subsequent `session/prompt` and reload calls.
+func (m *Manager) UpdateSessionConfig(ctx context.Context, id string, modelSpec, mode *string) (model.Conversation, error) {
+	m.mu.RLock()
+	h, ok := m.sessions[id]
+	m.mu.RUnlock()
+	if !ok {
+		return model.Conversation{}, ErrSessionNotFound
+	}
+
+	var normMode string
+	if mode != nil {
+		var err error
+		normMode, err = model.NormalizeExecutionMode(*mode)
+		if err != nil {
+			return model.Conversation{}, err
+		}
+	}
+
+	h.mu.Lock()
+	if h.deleted {
+		h.mu.Unlock()
+		return model.Conversation{}, ErrSessionNotFound
+	}
+	if modelSpec != nil && h.running {
+		h.mu.Unlock()
+		return model.Conversation{}, ErrSessionBusy
+	}
+	modelChanged := false
+	if modelSpec != nil {
+		modelChanged = h.conv.Model != *modelSpec
+		h.conv.Model = *modelSpec
+	}
+	if mode != nil {
+		h.conv.Mode = normMode
+	}
+	h.conv.UpdatedAt = time.Now().UTC()
+	proc := h.proc
+	acpSessionID := h.acpSessionID
+	conv := h.conv
+	h.mu.Unlock()
+
+	if modelChanged && modelSpec != nil && *modelSpec != "" && proc != nil && proc.Alive() && acpSessionID != "" {
+		setCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		_, _ = proc.Call(setCtx, "session/set_model", map[string]any{
+			"sessionId": acpSessionID,
+			"modelId":   *modelSpec,
+			"model":     *modelSpec,
+		})
+		cancel()
+	}
 
 	_ = m.save()
 	if m.callbacks.OnConversationUpdated != nil {

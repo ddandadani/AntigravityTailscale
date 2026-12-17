@@ -294,12 +294,80 @@ func (s *ConversationService) Create(ctx context.Context, in CreateConversationI
 	}
 }
 
-func (s *ConversationService) Update(ctx context.Context, id string, patch app.UpdateAnnotations) (model.Conversation, error) {
-	if conv, err := s.acpMgr.UpdateConversation(id, patch.Title, patch.Pinned, patch.Starred, patch.Archived, patch.Tags); err == nil {
+type UpdateConversationInput struct {
+	Title    *string  `json:"title,omitempty"`
+	Archived *bool    `json:"archived,omitempty"`
+	Pinned   *bool    `json:"pinned,omitempty"`
+	Starred  *bool    `json:"starred,omitempty"`
+	Tags     []string `json:"tags,omitempty"`
+	Model    *string  `json:"model,omitempty"`
+	Thinking *string  `json:"thinking,omitempty"`
+	Mode     *string  `json:"mode,omitempty"`
+}
+
+func (s *ConversationService) Update(ctx context.Context, id string, in UpdateConversationInput) (model.Conversation, error) {
+	var resolvedModel *string
+	if in.Model != nil || in.Thinking != nil {
+		rawModel := ""
+		if in.Model != nil {
+			rawModel = *in.Model
+		}
+		rawThinking := ""
+		if in.Thinking != nil {
+			rawThinking = *in.Thinking
+		}
+		spec, err := model.ResolveModelSpec(rawModel, rawThinking)
+		if err != nil {
+			return model.Conversation{}, err
+		}
+		resolvedModel = &spec
+	}
+
+	var normMode *string
+	if in.Mode != nil {
+		m, err := model.NormalizeExecutionMode(*in.Mode)
+		if err != nil {
+			return model.Conversation{}, err
+		}
+		if m == "turbo" && !s.cfg.Settings().AllowRemoteTurbo {
+			return model.Conversation{}, fmt.Errorf("%w: remote turbo mode requires host opt-in (`pocketd config set allow-remote-turbo true`)", model.ErrForbidden)
+		}
+		normMode = &m
+	}
+
+	// Try ACP session first (supports both annotations and live model/thinking/mode updates).
+	if _, _, err := s.acpMgr.GetConversation(id); err == nil {
+		var conv model.Conversation
+		hasAnn := in.Title != nil || in.Pinned != nil || in.Starred != nil || in.Archived != nil || len(in.Tags) > 0
+		if hasAnn {
+			conv, err = s.acpMgr.UpdateConversation(id, in.Title, in.Pinned, in.Starred, in.Archived, in.Tags)
+			if err != nil {
+				return model.Conversation{}, err
+			}
+		}
+		if resolvedModel != nil || normMode != nil {
+			conv, err = s.acpMgr.UpdateSessionConfig(ctx, id, resolvedModel, normMode)
+			if err != nil {
+				return model.Conversation{}, err
+			}
+		} else if !hasAnn {
+			conv, _, err = s.acpMgr.GetConversation(id)
+			if err != nil {
+				return model.Conversation{}, err
+			}
+		}
 		return conv, nil
 	}
+
 	if !model.IsValidConversationID(id) {
 		return model.Conversation{}, model.ErrInvalidPath
+	}
+	patch := app.UpdateAnnotations{
+		Title:    in.Title,
+		Archived: in.Archived,
+		Pinned:   in.Pinned,
+		Starred:  in.Starred,
+		Tags:     in.Tags,
 	}
 	conv, err := s.appClient.UpdateConversation(ctx, id, patch)
 	if err != nil {
@@ -329,11 +397,18 @@ func (s *ConversationService) SendMessage(ctx context.Context, id, text string) 
 	return err
 }
 
-func (s *ConversationService) ContinueInACP(ctx context.Context, id, cwd, modelName, prompt string) (model.Conversation, error) {
+func (s *ConversationService) ContinueInACP(ctx context.Context, id, cwd, modelName, thinking, modeName, prompt string) (model.Conversation, error) {
 	if !model.IsValidConversationID(id) {
 		return model.Conversation{}, model.ErrInvalidPath
 	}
-	resolvedModel, err := model.ResolveModelSpec(modelName, "")
+	mode, err := model.NormalizeExecutionMode(modeName)
+	if err != nil {
+		return model.Conversation{}, err
+	}
+	if mode == "turbo" && !s.cfg.Settings().AllowRemoteTurbo {
+		return model.Conversation{}, fmt.Errorf("%w: remote turbo mode requires host opt-in (`pocketd config set allow-remote-turbo true`)", model.ErrForbidden)
+	}
+	resolvedModel, err := model.ResolveModelSpec(modelName, thinking)
 	if err != nil {
 		return model.Conversation{}, err
 	}
@@ -382,7 +457,7 @@ func (s *ConversationService) ContinueInACP(ctx context.Context, id, cwd, modelN
 		ProjectID:     appConv.ProjectID,
 		Cwd:           cwd,
 		Model:         resolvedModel,
-		Mode:          "review",
+		Mode:          mode,
 		InitialPrompt: ctxSummary.String(),
 		Tags:          []string{"continued-from-app", "parent:" + appConv.ID},
 	})

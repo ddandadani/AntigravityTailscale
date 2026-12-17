@@ -1,4 +1,4 @@
-const SHELL_CACHE = "agp-shell-v5";
+const SHELL_CACHE = "agp-shell-v6";
 const STATIC_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

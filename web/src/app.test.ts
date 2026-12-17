@@ -526,7 +526,12 @@ describe("PocketApp interactive flows", () => {
       },
       onCustomFetch: (url, method, body) => {
         if (url === "/api/v1/conversations/app-1/continue-acp" && method === "POST") {
-          expect(body).toEqual({ prompt: "Follow up from phone" });
+          expect(body).toEqual({
+            prompt: "Follow up from phone",
+            model: "gemini-4-neon",
+            thinking: "high",
+            mode: "review",
+          });
           return jsonResp({ conversation: continuedConv });
         }
         return undefined;
@@ -1292,5 +1297,159 @@ describe("PocketApp interactive flows", () => {
     ).toBe(true);
     expect(root.querySelector(".feed-inner")?.textContent).toContain("Earlier prompt");
     expect(findButtonByText(root.querySelector(".feed-inner")!, "LOAD EARLIER STEPS")).toBeUndefined();
+  });
+
+  it("n) switches model, thinking, and mode mid-chat (App & ACP) and pops up slash /skills while typing", async () => {
+    const appConv = makeConv({
+      id: "app-mid",
+      source: "app",
+      title: "General Greeting",
+      capabilities: {
+        canReply: false,
+        canCancel: false,
+        canContinueInAcp: true,
+        hasArtifacts: false,
+      },
+    });
+    const acpConv = makeConv({
+      id: "acp-mid",
+      source: "acp",
+      title: "Live Coding",
+      model: "gemini-4-neon-high",
+      mode: "review",
+    });
+    const skills: SkillSummary[] = [
+      { name: "deploy-check", description: "Verify release checklist", scope: "project" },
+      { name: "citation-checker", description: "Audit citations", scope: "plugin" },
+    ];
+
+    const { root, start, fetchCalls } = setupTestEnv({
+      conversations: [appConv, acpConv],
+      skills,
+      details: {
+        "app-mid": {
+          conversation: appConv,
+          steps: [
+            { stepIndex: 0, role: "user", content: "Hi", createdAt: "2026-12-16T10:00:00Z" },
+            {
+              stepIndex: 1,
+              role: "assistant",
+              model: "gemini-4-carbon-medium",
+              content: "Hello!",
+              createdAt: "2026-12-16T10:00:01Z",
+            },
+          ],
+          artifacts: [],
+        },
+        "acp-mid": {
+          conversation: acpConv,
+          steps: [
+            { stepIndex: 0, role: "user", content: "Start", createdAt: "2026-12-16T10:00:00Z" },
+          ],
+          artifacts: [],
+        },
+      },
+      onCustomFetch: (url, method, body) => {
+        if (url === "/api/v1/conversations/app-mid/continue-acp" && method === "POST") {
+          expect(body).toEqual({
+            prompt: "Use the deploy-check skill: check now",
+            model: "gemini-4-hydrogen",
+            thinking: "low",
+            mode: "auto",
+          });
+          return jsonResp({ conversation: acpConv });
+        }
+        if (url === "/api/v1/conversations/acp-mid" && method === "PATCH") {
+          const patch = body as { model?: string; thinking?: string; mode?: string };
+          return jsonResp({
+            conversation: {
+              ...acpConv,
+              model: `${patch.model}-${patch.thinking}`,
+              mode: patch.mode ?? acpConv.mode,
+            },
+          });
+        }
+        return undefined;
+      },
+    });
+
+    await start();
+
+    // 1. Open active App chat -> composer badge syncs from assistant step model (carbon · medium)
+    findConvItem(root, "General Greeting")!.click();
+    await flushMicrotasks();
+
+    const modelChip = findButtonByText(root.querySelector(".composer-meta")!, "carbon · medium")!;
+    expect(modelChip).toBeDefined();
+    modelChip.click();
+
+    // SESSION // CONFIG shows Model, Thinking, and Mode even with existing messages!
+    const configDlg = root.querySelectorAll<HTMLDialogElement>("dialog.sheet")[0];
+    expect(configDlg.open).toBe(true);
+    expect(configDlg.querySelector(".sheet-head span")?.textContent).toBe("SESSION // CONFIG");
+
+    findButtonByText(configDlg, "HYDROGEN (fast)")!.click();
+    findButtonByText(configDlg, "LOW")!.click();
+    findButtonByText(configDlg, "AUTO")!.click();
+    findButtonByText(configDlg, "DONE")!.click();
+
+    expect(findButtonByText(root.querySelector(".composer-meta")!, "hydrogen · low")).toBeDefined();
+    expect(findButtonByText(root.querySelector(".composer-meta")!, "APP · auto")).toBeDefined();
+
+    // 2. Type "/" in composer -> inline slash skill popup appears and filters live
+    const ta = root.querySelector<HTMLTextAreaElement>(".composer-input")!;
+    const popup = root.querySelector<HTMLElement>(".skill-popup")!;
+    expect(popup.classList.contains("hidden")).toBe(true);
+
+    ta.value = "/";
+    ta.setSelectionRange(1, 1);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(popup.classList.contains("hidden")).toBe(false);
+    expect(popup.querySelectorAll(".skill-item")).toHaveLength(2);
+
+    ta.value = "/dep";
+    ta.setSelectionRange(4, 4);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(popup.querySelectorAll(".skill-item")).toHaveLength(1);
+    expect(popup.querySelector(".skill-name")?.textContent).toBe("/deploy-check");
+
+    // Press Enter to apply skill without submitting message yet
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(ta.value).toBe("Use the deploy-check skill: ");
+    expect(popup.classList.contains("hidden")).toBe(true);
+
+    // Append text and send -> continue-acp receives updated model/thinking/mode
+    ta.value += "check now";
+    findButtonByText(root.querySelector(".composer-row")!, "SEND")!.click();
+    await flushMicrotasks();
+
+    expect(
+      fetchCalls.some((c) => c.url === "/api/v1/conversations/app-mid/continue-acp")
+    ).toBe(true);
+
+    // 3. In active ACP session, changing model/thinking/mode sends PATCH /api/v1/conversations/:id
+    const acpChip = findButtonByText(root.querySelector(".composer-meta")!, "neon · high")!;
+    acpChip.click();
+    findButtonByText(configDlg, "CARBON (4)")!.click();
+    await flushMicrotasks();
+
+    const patchCall = fetchCalls.find(
+      (c) => c.url === "/api/v1/conversations/acp-mid" && c.method === "PATCH"
+    );
+    expect(patchCall).toBeDefined();
+    expect(patchCall?.headers["X-Pocket-CSRF"]).toBe("csrf-token-1");
+    expect(JSON.parse(patchCall!.body!)).toEqual({
+      model: "gemini-4-carbon",
+      thinking: "high",
+      mode: "review",
+    });
+
+    // 4. Escape dismisses slash popup cleanly
+    ta.value = "/cit";
+    ta.setSelectionRange(4, 4);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(popup.classList.contains("hidden")).toBe(false);
+    ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(popup.classList.contains("hidden")).toBe(true);
   });
 });

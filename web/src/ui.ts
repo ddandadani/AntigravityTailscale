@@ -20,14 +20,18 @@ import {
   sendMessage,
   sendTestPush,
   subscribeWebPush,
+  updateConversation,
   updateMobileSettings,
 } from "./api";
 import { renderMarkdown } from "./markdown";
 import {
+  filterSkills,
+  findSlashSkillQuery,
   formatModelBadge,
   groupConversationsByProject,
   MODE_OPTIONS,
   MODEL_OPTIONS,
+  parseModelSpec,
   STARTER_PROMPTS,
   THINKING_OPTIONS,
 } from "./state";
@@ -57,6 +61,31 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function mkBtn(className: string, text: string, onClick: () => void): HTMLButtonElement {
+  const b = el("button", className, text);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function sheetHead(title: string, closeLabel: string, dlg: HTMLDialogElement): HTMLElement {
+  const head = el("div", "sheet-head");
+  head.append(el("span", "", title), mkBtn("btn sm", closeLabel, () => dlg.close()));
+  return head;
+}
+
+function renderSkillRow(sk: SkillSummary, active: boolean, onClick: () => void): HTMLButtonElement {
+  const item = mkBtn(active ? "skill-item active" : "skill-item", "", onClick);
+  const left = el("div");
+  left.style.minWidth = "0";
+  left.append(
+    el("div", "skill-name", `/${sk.name}`),
+    el("div", "skill-desc", sk.description || "(no description)")
+  );
+  item.append(left, el("span", "tag", sk.scope.toUpperCase()));
+  return item;
 }
 
 function clear(node: HTMLElement): void {
@@ -145,7 +174,12 @@ export class PocketApp {
   private streamLiveEl: HTMLElement | null = null;
   private composerInputEl: HTMLTextAreaElement | null = null;
   private composerMetaEl: HTMLElement | null = null;
+  private skillPopupEl: HTMLElement | null = null;
   private sendBtnEl: HTMLButtonElement | null = null;
+
+  private slashMatches: SkillSummary[] = [];
+  private slashIndex = 0;
+  private slashStart = -1;
 
   private configDialogEl: HTMLDialogElement | null = null;
   private approvalDialogEl: HTMLDialogElement | null = null;
@@ -363,12 +397,8 @@ export class PocketApp {
 
     const drawerTop = el("div", "drawer-top");
     const brand = el("div", "drawer-brand");
-    const brandDot = el("span", "dot live");
-    brand.append(brandDot, el("span", "", "POCKET // PROJECTS"));
-    const newBtn = el("button", "btn sm primary", "+ NEW");
-    newBtn.type = "button";
-    newBtn.addEventListener("click", () => this.startNewThread(""));
-    drawerTop.append(brand, newBtn);
+    brand.append(el("span", "dot live"), el("span", "", "POCKET // PROJECTS"));
+    drawerTop.append(brand, mkBtn("btn sm primary", "+ NEW", () => this.startNewThread("")));
 
     const drawerControls = el("div", "drawer-controls");
     const searchWrap = el("div", "search-row");
@@ -384,24 +414,21 @@ export class PocketApp {
     searchWrap.appendChild(searchInput);
 
     const filterRow = el("div", "filter-row");
-    const filters: { id: FilterMode; label: string }[] = [
-      { id: "all", label: "ALL" },
-      { id: "running", label: "RUN" },
-      { id: "app", label: "APP" },
-      { id: "acp", label: "ACP" },
-      { id: "pinned", label: "PIN" },
-    ];
-    for (const f of filters) {
-      const chip = el("button", f.id === this.filter ? "tag active" : "tag", f.label);
-      chip.type = "button";
-      chip.dataset.filter = f.id;
-      chip.addEventListener("click", () => {
-        this.filter = f.id;
+    for (const [id, label] of [
+      ["all", "ALL"],
+      ["running", "RUN"],
+      ["app", "APP"],
+      ["acp", "ACP"],
+      ["pinned", "PIN"],
+    ] as [FilterMode, string][]) {
+      const chip = mkBtn(id === this.filter ? "tag active" : "tag", label, () => {
+        this.filter = id;
         for (const child of Array.from(filterRow.children)) {
-          child.classList.toggle("active", (child as HTMLElement).dataset.filter === f.id);
+          child.classList.toggle("active", (child as HTMLElement).dataset.filter === id);
         }
         this.renderConversationList();
       });
+      chip.dataset.filter = id;
       filterRow.appendChild(chip);
     }
     drawerControls.append(searchWrap, filterRow);
@@ -410,12 +437,11 @@ export class PocketApp {
     this.convListEl = convList;
 
     const drawerFoot = el("div", "drawer-foot");
-    const footStatus = el("span", "muted", "HOST: CONNECTING");
-    this.drawerFootStatusEl = footStatus;
-    const settingsBtn = el("button", "btn sm", "SETTINGS");
-    settingsBtn.type = "button";
-    settingsBtn.addEventListener("click", () => this.openSettingsDialog());
-    drawerFoot.append(footStatus, settingsBtn);
+    this.drawerFootStatusEl = el("span", "muted", "HOST: CONNECTING");
+    drawerFoot.append(
+      this.drawerFootStatusEl,
+      mkBtn("btn sm", "SETTINGS", () => this.openSettingsDialog())
+    );
 
     drawer.append(drawerTop, drawerControls, convList, drawerFoot);
 
@@ -424,43 +450,30 @@ export class PocketApp {
 
     const topbar = el("header", "topbar");
     const topLeft = el("div", "topbar-left");
-    const menuBtn = el("button", "icon-btn menu-btn", "≡");
-    menuBtn.type = "button";
+    const menuBtn = mkBtn("icon-btn menu-btn", "≡", () => this.setDrawer(!this.drawerOpen));
     menuBtn.setAttribute("aria-label", "Open projects drawer");
-    menuBtn.addEventListener("click", () => this.setDrawer(!this.drawerOpen));
 
-    const statusDot = el("span", "dot");
-    this.statusDotEl = statusDot;
-    const titleEl = el("div", "topbar-title", "POCKET // NEW");
-    this.titleEl = titleEl;
-    topLeft.append(menuBtn, statusDot, titleEl);
+    this.statusDotEl = el("span", "dot");
+    this.titleEl = el("div", "topbar-title", "POCKET // NEW");
+    topLeft.append(menuBtn, this.statusDotEl, this.titleEl);
 
     const topRight = el("div", "topbar-right");
-    const skillsBtn = el("button", "btn sm", "/skills");
-    skillsBtn.type = "button";
-    skillsBtn.addEventListener("click", () => this.openConfigDialog("skills"));
+    const skillsBtn = mkBtn("btn sm", "/skills", () => this.openConfigDialog("skills"));
 
     const prefersLight =
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-color-scheme: light)").matches;
-    const themeBtn = el("button", "btn sm", prefersLight ? "DARK" : "LIGHT");
-    themeBtn.type = "button";
+    const themeBtn = mkBtn("btn sm", prefersLight ? "DARK" : "LIGHT", () => this.toggleTheme());
     themeBtn.setAttribute("aria-label", "Toggle black and white theme");
-    themeBtn.addEventListener("click", () => this.toggleTheme());
     this.themeBtnEl = themeBtn;
 
-    const artBtn = el("button", "btn sm hidden", "ARTIFACTS");
-    artBtn.type = "button";
-    artBtn.addEventListener("click", () => this.openArtifactsDialog());
+    const artBtn = mkBtn("btn sm hidden", "ARTIFACTS", () => this.openArtifactsDialog());
     this.artifactsBtnEl = artBtn;
 
     topRight.append(artBtn, skillsBtn, themeBtn);
     topbar.append(topLeft, topRight);
 
-    const approvalStrip = el("button", "approval-strip hidden");
-    approvalStrip.type = "button";
-    approvalStrip.addEventListener("click", () => this.openApprovalDialog());
-    this.approvalStripEl = approvalStrip;
+    this.approvalStripEl = mkBtn("approval-strip hidden", "", () => this.openApprovalDialog());
 
     const toast = el("div", "toast hidden");
     this.toastEl = toast;
@@ -475,6 +488,11 @@ export class PocketApp {
     const dock = el("footer", "composer-dock");
     const dockInner = el("div", "composer-inner");
 
+    const skillPopup = el("div", "skill-popup hidden");
+    skillPopup.setAttribute("role", "listbox");
+    skillPopup.setAttribute("aria-label", "Matching skills");
+    this.skillPopupEl = skillPopup;
+
     const metaRow = el("div", "composer-meta");
     this.composerMetaEl = metaRow;
 
@@ -482,9 +500,36 @@ export class PocketApp {
     const promptSigil = el("span", "composer-prompt", "›");
     const textarea = el("textarea", "composer-input");
     textarea.rows = 1;
-    textarea.placeholder = "Enter prompt...";
-    textarea.addEventListener("input", () => this.autoGrowTextarea());
+    textarea.placeholder = "Enter prompt or /skill...";
+    textarea.addEventListener("input", () => {
+      this.autoGrowTextarea();
+      this.updateSlashPopup();
+    });
     textarea.addEventListener("keydown", (e) => {
+      if (this.slashMatches.length > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          this.slashIndex = (this.slashIndex + 1) % this.slashMatches.length;
+          this.renderSlashPopup();
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          this.slashIndex = (this.slashIndex - 1 + this.slashMatches.length) % this.slashMatches.length;
+          this.renderSlashPopup();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this.hideSlashPopup();
+          return;
+        }
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+          e.preventDefault();
+          this.applySlashSkill(this.slashMatches[this.slashIndex]);
+          return;
+        }
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void this.handleSubmit();
@@ -492,13 +537,11 @@ export class PocketApp {
     });
     this.composerInputEl = textarea;
 
-    const sendBtn = el("button", "btn primary sm", "SEND");
-    sendBtn.type = "button";
-    sendBtn.addEventListener("click", () => void this.handleSubmit());
+    const sendBtn = mkBtn("btn primary sm", "SEND", () => void this.handleSubmit());
     this.sendBtnEl = sendBtn;
 
     inputRow.append(promptSigil, textarea, sendBtn);
-    dockInner.append(metaRow, inputRow);
+    dockInner.append(skillPopup, metaRow, inputRow);
     dock.appendChild(dockInner);
 
     // Native <dialog> Modals
@@ -507,7 +550,7 @@ export class PocketApp {
     this.artifactsDialogEl = el("dialog", "sheet");
     this.settingsDialogEl = el("dialog", "sheet");
 
-    main.append(topbar, approvalStrip, feed, dock);
+    main.append(topbar, this.approvalStripEl, feed, dock);
     shell.append(
       backdrop,
       drawer,
@@ -612,10 +655,95 @@ export class PocketApp {
     }
   }
 
+  private hideSlashPopup(): void {
+    this.slashMatches = [];
+    this.slashIndex = 0;
+    this.slashStart = -1;
+    if (this.skillPopupEl) {
+      clear(this.skillPopupEl);
+      this.skillPopupEl.classList.add("hidden");
+    }
+  }
+
+  private updateSlashPopup(): void {
+    const ta = this.composerInputEl;
+    if (!ta || this.skills.length === 0) {
+      this.hideSlashPopup();
+      return;
+    }
+    const cursor = ta.selectionStart ?? ta.value.length;
+    const found = findSlashSkillQuery(ta.value, cursor);
+    if (!found) {
+      this.hideSlashPopup();
+      return;
+    }
+    const matches = filterSkills(this.skills, found.query);
+    if (matches.length === 0) {
+      this.hideSlashPopup();
+      return;
+    }
+    this.slashStart = found.start;
+    this.slashMatches = matches;
+    if (this.slashIndex >= matches.length) this.slashIndex = 0;
+    this.renderSlashPopup();
+  }
+
+  private renderSlashPopup(): void {
+    const box = this.skillPopupEl;
+    if (!box) return;
+    clear(box);
+    if (this.slashMatches.length === 0) {
+      box.classList.add("hidden");
+      return;
+    }
+    this.slashMatches.forEach((sk, idx) => {
+      const item = renderSkillRow(sk, idx === this.slashIndex, () => this.applySlashSkill(sk));
+      item.setAttribute("role", "option");
+      box.appendChild(item);
+    });
+    box.classList.remove("hidden");
+  }
+
+  private applySlashSkill(sk: SkillSummary): void {
+    const ta = this.composerInputEl;
+    if (!ta) return;
+    const cursor = ta.selectionStart ?? ta.value.length;
+    const start = this.slashStart >= 0 ? this.slashStart : cursor;
+    const insert = `Use the ${sk.name} skill: `;
+    ta.value = `${ta.value.slice(0, start)}${insert}${ta.value.slice(cursor)}`;
+    const nextPos = start + insert.length;
+    ta.setSelectionRange?.(nextPos, nextPos);
+    this.hideSlashPopup();
+    this.autoGrowTextarea();
+    ta.focus();
+  }
+
+  private syncModelFromConversation(conv: Conversation, steps: MessageStep[]): void {
+    let rawModel = conv.model || "";
+    if (!rawModel) {
+      for (let i = steps.length - 1; i >= 0; i--) {
+        if (steps[i].model) {
+          rawModel = steps[i].model!;
+          break;
+        }
+      }
+    }
+    const parsed = parseModelSpec(rawModel);
+    if (parsed) {
+      this.selectedModel = parsed.model;
+      this.selectedThinking = parsed.thinking;
+    }
+    if (conv.mode === "review" || conv.mode === "auto" || conv.mode === "turbo") {
+      this.selectedMode =
+        conv.mode === "turbo" && !this.host?.allowRemoteTurbo ? "review" : conv.mode;
+    }
+  }
+
   private async loadSkills(projectId: string): Promise<void> {
     try {
       const res = await fetchSkills(projectId || undefined);
       this.skills = res.skills || [];
+      this.updateSlashPopup();
     } catch {
       // keep existing skills list if fetch fails
     }
@@ -639,6 +767,7 @@ export class PocketApp {
       this.steps = detail.steps || [];
       this.hasMoreSteps = Boolean(detail.hasMore);
       this.artifacts = detail.artifacts || [];
+      this.syncModelFromConversation(detail.conversation, this.steps);
       this.updateTopbar();
       this.renderComposerMeta();
       this.renderTimeline(true);
@@ -902,22 +1031,17 @@ export class PocketApp {
       const collapsed = this.collapsedProjects.has(key);
 
       const head = el("div", "proj-head");
-      const toggle = el(
-        "button",
+      const toggle = mkBtn(
         "proj-toggle",
-        `${collapsed ? "▸" : "▾"} ${grp.name} (${grp.conversations.length})`
+        `${collapsed ? "▸" : "▾"} ${grp.name} (${grp.conversations.length})`,
+        () => {
+          if (this.collapsedProjects.has(key)) this.collapsedProjects.delete(key);
+          else this.collapsedProjects.add(key);
+          this.renderConversationList();
+        }
       );
-      toggle.type = "button";
-      toggle.addEventListener("click", () => {
-        if (this.collapsedProjects.has(key)) this.collapsedProjects.delete(key);
-        else this.collapsedProjects.add(key);
-        this.renderConversationList();
-      });
-
-      const addBtn = el("button", "btn sm", "+ NEW");
-      addBtn.type = "button";
+      const addBtn = mkBtn("btn sm", "+ NEW", () => this.startNewThread(grp.projectId));
       addBtn.setAttribute("aria-label", `New thread in ${grp.name}`);
-      addBtn.addEventListener("click", () => this.startNewThread(grp.projectId));
 
       head.append(toggle, addBtn);
       section.appendChild(head);
@@ -927,30 +1051,22 @@ export class PocketApp {
           section.appendChild(el("div", "conv-meta", "  (empty - tap + NEW)"));
         } else {
           for (const c of grp.conversations) {
-            const btn = el(
-              "button",
-              c.id === this.selectedId ? "conv-item active" : "conv-item"
-            );
-            btn.type = "button";
-            btn.addEventListener("click", () => void this.loadConversation(c.id));
-
+            const btn = mkBtn(c.id === this.selectedId ? "conv-item active" : "conv-item", "", () => {
+              void this.loadConversation(c.id);
+            });
             const info = el("div", "conv-item-main");
             info.append(
               el("div", "conv-title", c.title),
+              el("div", "conv-meta", `${c.source.toUpperCase()}${c.model ? ` · ${c.model}` : ""}`)
+            );
+            btn.append(
+              info,
               el(
-                "div",
-                "conv-meta",
-                `${c.source.toUpperCase()}${c.model ? ` · ${c.model}` : ""}`
+                "span",
+                c.runState === "RUNNING" ? "conv-state running" : "conv-state",
+                c.runState === "RUNNING" ? "[RUN]" : "IDLE"
               )
             );
-
-            const state = el(
-              "span",
-              c.runState === "RUNNING" ? "conv-state running" : "conv-state",
-              c.runState === "RUNNING" ? "[RUN]" : "IDLE"
-            );
-
-            btn.append(info, state);
             section.appendChild(btn);
           }
         }
@@ -981,16 +1097,15 @@ export class PocketApp {
 
     const grid = el("div", "starter-grid");
     for (const prompt of STARTER_PROMPTS) {
-      const card = el("button", "starter-card", `› ${prompt}`);
-      card.type = "button";
-      card.addEventListener("click", () => {
-        if (this.composerInputEl) {
-          this.composerInputEl.value = prompt;
-          this.autoGrowTextarea();
-          this.composerInputEl.focus();
-        }
-      });
-      grid.appendChild(card);
+      grid.appendChild(
+        mkBtn("starter-card", `› ${prompt}`, () => {
+          if (this.composerInputEl) {
+            this.composerInputEl.value = prompt;
+            this.autoGrowTextarea();
+            this.composerInputEl.focus();
+          }
+        })
+      );
     }
 
     welcome.appendChild(grid);
@@ -1023,22 +1138,19 @@ export class PocketApp {
   ): HTMLElement {
     const foot = el("div", "fold-foot");
     if (extraBtn) foot.appendChild(extraBtn);
-    const closeBtn = el("button", "btn sm", closeLabel);
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => {
-      this.openDetailsKeys.delete(key);
-      target.open = false;
-    });
-    foot.appendChild(closeBtn);
+    foot.appendChild(
+      mkBtn("btn sm", closeLabel, () => {
+        this.openDetailsKeys.delete(key);
+        target.open = false;
+      })
+    );
     return foot;
   }
 
   private buildLoadFullButton(step: MessageStep): HTMLButtonElement | undefined {
     if (!step.truncated || !this.selectedId) return undefined;
     const convId = this.selectedId;
-    const loadBtn = el("button", "btn sm", "LOAD FULL OUTPUT");
-    loadBtn.type = "button";
-    loadBtn.addEventListener("click", async () => {
+    const loadBtn = mkBtn("btn sm", "LOAD FULL OUTPUT", async () => {
       loadBtn.disabled = true;
       loadBtn.textContent = "LOADING...";
       try {
@@ -1055,21 +1167,36 @@ export class PocketApp {
     return loadBtn;
   }
 
-  private buildThinkingFold(stepIndex: number, thinking: string): HTMLDetailsElement {
-    const key = `think:${stepIndex}`;
-    const fold = el("details", "fold fold-thinking");
+  private makeFold(
+    cls: string,
+    key: string,
+    left: string,
+    right: string,
+    bodyText: string,
+    closeLabel: string,
+    extraBtn?: HTMLButtonElement
+  ): HTMLDetailsElement {
+    const fold = el("details", cls);
     this.bindFoldState(fold, key);
     const sum = el("summary");
-    sum.append(
-      el("span", "", `[+] thinking · ${formatCharCount(thinking.length)}`),
-      el("span", "", "expand")
-    );
+    sum.append(el("span", "", left), el("span", "", right));
     fold.append(
       sum,
-      el("pre", "fold-body", thinking),
-      this.buildFoldFoot(fold, key, "CLOSE THINKING")
+      el("pre", "fold-body", bodyText),
+      this.buildFoldFoot(fold, key, closeLabel, extraBtn)
     );
     return fold;
+  }
+
+  private buildThinkingFold(stepIndex: number, thinking: string): HTMLDetailsElement {
+    return this.makeFold(
+      "fold fold-thinking",
+      `think:${stepIndex}`,
+      `[+] thinking · ${formatCharCount(thinking.length)}`,
+      "expand",
+      thinking,
+      "CLOSE THINKING"
+    );
   }
 
   private buildToolCallFold(
@@ -1077,52 +1204,35 @@ export class PocketApp {
     callIndex: number,
     tc: NonNullable<MessageStep["toolCalls"]>[number]
   ): HTMLDetailsElement {
-    const key = `tc:${stepIndex}:${callIndex}`;
-    const fold = el("details", "fold");
-    this.bindFoldState(fold, key);
-    const sum = el("summary");
-    sum.append(
-      el("span", "", `[+] tool: ${tc.name}`),
-      el("span", "", tc.status ? `[${tc.status.toUpperCase()}]` : "args")
-    );
     const bodyText = [
       tc.args ? JSON.stringify(tc.args, null, 2) : "",
       tc.output ? `\n--- OUTPUT ---\n${tc.output}` : "",
     ]
       .filter(Boolean)
       .join("\n");
-    fold.append(
-      sum,
-      el("pre", "fold-body", bodyText || "(no output)"),
-      this.buildFoldFoot(fold, key, "CLOSE TOOL")
+    return this.makeFold(
+      "fold",
+      `tc:${stepIndex}:${callIndex}`,
+      `[+] tool: ${tc.name}`,
+      tc.status ? `[${tc.status.toUpperCase()}]` : "args",
+      bodyText || "(no output)",
+      "CLOSE TOOL"
     );
-    return fold;
   }
 
   private buildToolOutputFold(step: MessageStep): HTMLDetailsElement {
     const isSys = step.role === "system";
-    const key = `${isSys ? "sys" : "out"}:${step.stepIndex}`;
-    const fold = el("details", "fold");
-    this.bindFoldState(fold, key);
     const content = step.content || "(no output)";
     const lines = content.split(/\r?\n/).length;
-    const preview = summarizeLine(content);
-    const sum = el("summary");
-    sum.append(
-      el("span", "", `[+] ${isSys ? "system" : "output"} #${step.stepIndex} · ${preview}`),
-      el("span", "", lines > 1 ? `${lines} lines` : "expand")
+    return this.makeFold(
+      "fold",
+      `${isSys ? "sys" : "out"}:${step.stepIndex}`,
+      `[+] ${isSys ? "system" : "output"} #${step.stepIndex} · ${summarizeLine(content)}`,
+      lines > 1 ? `${lines} lines` : "expand",
+      content,
+      isSys ? "CLOSE SYSTEM" : "CLOSE OUTPUT",
+      this.buildLoadFullButton(step)
     );
-    fold.append(
-      sum,
-      el("pre", "fold-body", content),
-      this.buildFoldFoot(
-        fold,
-        key,
-        isSys ? "CLOSE SYSTEM" : "CLOSE OUTPUT",
-        this.buildLoadFullButton(step)
-      )
-    );
-    return fold;
   }
 
   private buildTraceGroupNode(traceSteps: MessageStep[]): HTMLDetailsElement {
@@ -1313,78 +1423,55 @@ export class PocketApp {
       if (pName) {
         row.appendChild(el("span", "tag", `proj: ${pName}`));
       }
-      row.appendChild(
-        el(
-          "span",
-          "tag active",
-          `${active.source.toUpperCase()}${active.mode ? ` · ${active.mode}` : ""}`
+      row.append(
+        mkBtn("tag active", formatModelBadge(this.selectedModel, this.selectedThinking), () =>
+          this.openConfigDialog("config")
+        ),
+        mkBtn("tag", `${active.source.toUpperCase()} · ${this.selectedMode}`, () =>
+          this.openConfigDialog("config")
         )
       );
-      if (active.model) {
-        row.appendChild(el("span", "tag", active.model));
-      }
       if (active.capabilities.canCancel && active.runState === "RUNNING") {
-        const stopBtn = el("button", "btn sm", "STOP");
-        stopBtn.type = "button";
-        stopBtn.addEventListener("click", async () => {
-          try {
-            await cancelConversation(active.id);
-            this.showToast("Cancellation requested.");
-          } catch (err) {
-            this.showToast((err as Error).message);
-          }
-        });
-        row.appendChild(stopBtn);
+        row.appendChild(
+          mkBtn("btn sm", "STOP", async () => {
+            try {
+              await cancelConversation(active.id);
+              this.showToast("Cancellation requested.");
+            } catch (err) {
+              this.showToast((err as Error).message);
+            }
+          })
+        );
       }
-      const traceChip = el(
-        "button",
-        this.showTrace ? "tag active" : "tag",
-        this.showTrace ? "trace: on" : "trace: off"
+      row.append(
+        mkBtn(
+          this.showTrace ? "tag active" : "tag",
+          this.showTrace ? "trace: on" : "trace: off",
+          () => {
+            this.showTrace = !this.showTrace;
+            this.renderComposerMeta();
+            this.renderTimeline(false);
+          }
+        ),
+        mkBtn("tag", "+ skill", () => this.openConfigDialog("skills"))
       );
-      traceChip.type = "button";
-      traceChip.addEventListener("click", () => {
-        this.showTrace = !this.showTrace;
-        this.renderComposerMeta();
-        this.renderTimeline(false);
-      });
-      row.appendChild(traceChip);
-      const skillChip = el("button", "tag", "+ skill");
-      skillChip.type = "button";
-      skillChip.addEventListener("click", () => this.openConfigDialog("skills"));
-      row.appendChild(skillChip);
       return;
     }
 
     // New conversation quick controls
     const projLabel = this.projectName(this.newProjectId) || "scratch";
-    const projChip = el("button", "tag", `proj: ${projLabel}`);
-    projChip.type = "button";
-    projChip.addEventListener("click", () => this.openConfigDialog("config"));
-
-    const modelChip = el(
-      "button",
-      "tag active",
-      formatModelBadge(this.selectedModel, this.selectedThinking)
+    row.append(
+      mkBtn("tag", `proj: ${projLabel}`, () => this.openConfigDialog("config")),
+      mkBtn("tag active", formatModelBadge(this.selectedModel, this.selectedThinking), () =>
+        this.openConfigDialog("config")
+      ),
+      mkBtn("tag", `mode: ${this.selectedMode}`, () => this.openConfigDialog("config")),
+      mkBtn("tag", `engine: ${this.newEngine}`, () => {
+        this.newEngine = this.newEngine === "app" ? "acp" : "app";
+        this.renderComposerMeta();
+      }),
+      mkBtn("tag", "+ skill", () => this.openConfigDialog("skills"))
     );
-    modelChip.type = "button";
-    modelChip.addEventListener("click", () => this.openConfigDialog("config"));
-
-    const modeChip = el("button", "tag", `mode: ${this.selectedMode}`);
-    modeChip.type = "button";
-    modeChip.addEventListener("click", () => this.openConfigDialog("config"));
-
-    const engChip = el("button", "tag", `engine: ${this.newEngine}`);
-    engChip.type = "button";
-    engChip.addEventListener("click", () => {
-      this.newEngine = this.newEngine === "app" ? "acp" : "app";
-      this.renderComposerMeta();
-    });
-
-    const skillChip = el("button", "tag", "+ skill");
-    skillChip.type = "button";
-    skillChip.addEventListener("click", () => this.openConfigDialog("skills"));
-
-    row.append(projChip, modelChip, modeChip, engChip, skillChip);
   }
 
   private scrollFeedToBottom(): void {
@@ -1421,8 +1508,18 @@ export class PocketApp {
         await this.loadConversation(res.conversation.id);
       } else if (this.activeConv.source === "app") {
         const proj = this.projects.find((p) => p.id === this.activeConv?.projectId);
-        const res = await continueInACP(this.activeConv.id, text, proj?.path || this.newCwd || undefined);
+        const res = await continueInACP(
+          this.activeConv.id,
+          text,
+          proj?.path || this.newCwd || undefined,
+          {
+            model: this.selectedModel || undefined,
+            thinking: this.selectedModel ? this.selectedThinking : undefined,
+            mode: this.selectedMode,
+          }
+        );
         ta.value = "";
+        this.hideSlashPopup();
         this.autoGrowTextarea();
         this.conversations.unshift(res.conversation);
         this.renderConversationList();
@@ -1431,6 +1528,7 @@ export class PocketApp {
       } else {
         await sendMessage(this.activeConv.id, text);
         ta.value = "";
+        this.hideSlashPopup();
         this.autoGrowTextarea();
       }
     } catch (err) {
@@ -1450,17 +1548,53 @@ export class PocketApp {
     if (!dlg.open) dlg.showModal();
   }
 
+  private async applySessionConfigUpdate(): Promise<void> {
+    this.renderComposerMeta();
+    const active = this.activeConv;
+    if (!active) return;
+    if (active.source === "acp") {
+      try {
+        const { conversation } = await updateConversation(active.id, {
+          model: this.selectedModel,
+          thinking: this.selectedModel ? this.selectedThinking : undefined,
+          mode: this.selectedMode,
+        });
+        this.activeConv = conversation;
+        const idx = this.conversations.findIndex((c) => c.id === conversation.id);
+        if (idx >= 0) this.conversations[idx] = conversation;
+        this.renderConversationList();
+        this.renderComposerMeta();
+        this.showToast(
+          `Updated: ${formatModelBadge(this.selectedModel, this.selectedThinking)} (${this.selectedMode})`
+        );
+      } catch (err) {
+        this.showToast((err as Error).message);
+      }
+    } else {
+      this.showToast(
+        `Next reply: ${formatModelBadge(this.selectedModel, this.selectedThinking)} (${this.selectedMode})`
+      );
+    }
+  }
+
   private renderConfigDialogBody(focusSection: "config" | "skills"): void {
     const dlg = this.configDialogEl;
     if (!dlg) return;
     clear(dlg);
 
     const head = el("div", "sheet-head");
-    head.append(el("span", "", focusSection === "skills" ? "SKILLS // CONFIG" : "NEW SESSION // CONFIG"));
-    const closeBtn = el("button", "btn sm", "DONE");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => dlg.close());
-    head.appendChild(closeBtn);
+    head.append(
+      el(
+        "span",
+        "",
+        focusSection === "skills"
+          ? "SKILLS // CONFIG"
+          : this.activeConv
+          ? "SESSION // CONFIG"
+          : "NEW SESSION // CONFIG"
+      ),
+      mkBtn("btn sm", "DONE", () => dlg.close())
+    );
 
     const body = el("div", "sheet-body");
 
@@ -1501,99 +1635,94 @@ export class PocketApp {
         { id: "app" as const, label: "DESKTOP APP" },
         { id: "acp" as const, label: "LIVE ACP" },
       ]) {
-        const b = el("button", this.newEngine === eng.id ? "tag active" : "tag", eng.label);
-        b.type = "button";
-        b.addEventListener("click", () => {
-          this.newEngine = eng.id;
-          this.renderComposerMeta();
-          this.renderConfigDialogBody(focusSection);
-        });
-        engGrid.appendChild(b);
+        engGrid.appendChild(
+          mkBtn(this.newEngine === eng.id ? "tag active" : "tag", eng.label, () => {
+            this.newEngine = eng.id;
+            this.renderComposerMeta();
+            this.renderConfigDialogBody(focusSection);
+          })
+        );
       }
       engSec.appendChild(engGrid);
       body.appendChild(engSec);
-
-      // 3. Model selector
-      const modelSec = el("div");
-      modelSec.appendChild(el("div", "section-label", "MODEL"));
-      const modelGrid = el("div", "opt-grid-2");
-      for (const m of MODEL_OPTIONS) {
-        const b = el(
-          "button",
-          this.selectedModel === m.id ? "tag active" : "tag",
-          `${m.label.toUpperCase()} (${m.tag})`
-        );
-        b.type = "button";
-        b.addEventListener("click", () => {
-          this.selectedModel = m.id;
-          if (!m.supportsXHigh && this.selectedThinking === "xhigh") {
-            this.selectedThinking = "high";
-          }
-          this.renderComposerMeta();
-          this.renderConfigDialogBody(focusSection);
-        });
-        modelGrid.appendChild(b);
-      }
-      modelSec.appendChild(modelGrid);
-      body.appendChild(modelSec);
-
-      // 4. Thinking effort
-      const activeModelOpt = MODEL_OPTIONS.find((m) => m.id === this.selectedModel);
-      if (activeModelOpt?.supportsThinking) {
-        const thinkSec = el("div");
-        thinkSec.appendChild(el("div", "section-label", "THINKING EFFORT"));
-        const thinkGrid = el("div", "opt-grid-4");
-        for (const t of THINKING_OPTIONS) {
-          const disabled = t.id === "xhigh" && !activeModelOpt.supportsXHigh;
-          const b = el(
-            "button",
-            this.selectedThinking === t.id ? "tag active" : disabled ? "tag locked" : "tag",
-            t.label
-          );
-          b.type = "button";
-          b.disabled = disabled;
-          b.addEventListener("click", () => {
-            this.selectedThinking = t.id;
-            this.renderComposerMeta();
-            this.renderConfigDialogBody(focusSection);
-          });
-          thinkGrid.appendChild(b);
-        }
-        thinkSec.appendChild(thinkGrid);
-        body.appendChild(thinkSec);
-      }
-
-      // 5. Execution Mode (ACP)
-      const modeSec = el("div");
-      const modeLbl = el("div", "section-label");
-      modeLbl.append(
-        el("span", "", "EXECUTION MODE (ACP)"),
-        el("span", "", this.host?.allowRemoteTurbo ? "TURBO UNLOCKED" : "HOST-GATED")
-      );
-      modeSec.appendChild(modeLbl);
-      const modeGrid = el("div", "opt-grid-3");
-      for (const m of MODE_OPTIONS) {
-        const locked = m.id === "turbo" && !this.host?.allowRemoteTurbo;
-        const b = el(
-          "button",
-          this.selectedMode === m.id ? "tag active" : locked ? "tag locked" : "tag",
-          locked ? "TURBO [LOCK]" : m.label
-        );
-        b.type = "button";
-        b.addEventListener("click", () => {
-          if (locked) {
-            this.showToast("Locked on host. Run: pocketd config set allow-remote-turbo true");
-            return;
-          }
-          this.selectedMode = m.id;
-          this.renderComposerMeta();
-          this.renderConfigDialogBody(focusSection);
-        });
-        modeGrid.appendChild(b);
-      }
-      modeSec.appendChild(modeGrid);
-      body.appendChild(modeSec);
     }
+
+    // 3. Model selector (available for both new and active conversations)
+    const modelSec = el("div");
+    modelSec.appendChild(el("div", "section-label", "MODEL"));
+    const modelGrid = el("div", "opt-grid-2");
+    for (const m of MODEL_OPTIONS) {
+      modelGrid.appendChild(
+        mkBtn(
+          this.selectedModel === m.id ? "tag active" : "tag",
+          `${m.label.toUpperCase()} (${m.tag})`,
+          () => {
+            this.selectedModel = m.id;
+            if (!m.supportsXHigh && this.selectedThinking === "xhigh") {
+              this.selectedThinking = "high";
+            }
+            this.renderConfigDialogBody(focusSection);
+            void this.applySessionConfigUpdate();
+          }
+        )
+      );
+    }
+    modelSec.appendChild(modelGrid);
+    body.appendChild(modelSec);
+
+    // 4. Thinking effort
+    const activeModelOpt = MODEL_OPTIONS.find((m) => m.id === this.selectedModel);
+    if (activeModelOpt?.supportsThinking) {
+      const thinkSec = el("div");
+      thinkSec.appendChild(el("div", "section-label", "THINKING EFFORT"));
+      const thinkGrid = el("div", "opt-grid-4");
+      for (const t of THINKING_OPTIONS) {
+        const disabled = t.id === "xhigh" && !activeModelOpt.supportsXHigh;
+        const b = mkBtn(
+          this.selectedThinking === t.id ? "tag active" : disabled ? "tag locked" : "tag",
+          t.label,
+          () => {
+            this.selectedThinking = t.id;
+            this.renderConfigDialogBody(focusSection);
+            void this.applySessionConfigUpdate();
+          }
+        );
+        b.disabled = disabled;
+        thinkGrid.appendChild(b);
+      }
+      thinkSec.appendChild(thinkGrid);
+      body.appendChild(thinkSec);
+    }
+
+    // 5. Execution Mode (ACP)
+    const modeSec = el("div");
+    const modeLbl = el("div", "section-label");
+    modeLbl.append(
+      el("span", "", "EXECUTION MODE (ACP)"),
+      el("span", "", this.host?.allowRemoteTurbo ? "TURBO UNLOCKED" : "HOST-GATED")
+    );
+    modeSec.appendChild(modeLbl);
+    const modeGrid = el("div", "opt-grid-3");
+    for (const m of MODE_OPTIONS) {
+      const locked = m.id === "turbo" && !this.host?.allowRemoteTurbo;
+      modeGrid.appendChild(
+        mkBtn(
+          this.selectedMode === m.id ? "tag active" : locked ? "tag locked" : "tag",
+          locked ? "TURBO [LOCK]" : m.label,
+          () => {
+            if (locked) {
+              this.showToast("Locked on host. Run: pocketd config set allow-remote-turbo true");
+              return;
+            }
+            this.selectedMode = m.id;
+            this.renderConfigDialogBody(focusSection);
+            void this.applySessionConfigUpdate();
+          }
+        )
+      );
+    }
+    modeSec.appendChild(modeGrid);
+    body.appendChild(modeSec);
 
     // 6. Available Skills (always accessible, tap to insert into prompt)
     const skillsSec = el("div");
@@ -1609,29 +1738,19 @@ export class PocketApp {
     } else {
       const listBox = el("div", "skill-list");
       for (const sk of this.skills) {
-        const item = el("button", "skill-item");
-        item.type = "button";
-        item.addEventListener("click", () => {
-          if (this.composerInputEl) {
-            const prefix = `Use the ${sk.name} skill: `;
-            const cur = this.composerInputEl.value;
-            this.composerInputEl.value = cur ? `${cur}\n${prefix}` : prefix;
-            this.autoGrowTextarea();
-            this.composerInputEl.focus();
-          }
-          dlg.close();
-          this.showToast(`Inserted skill: ${sk.name}`);
-        });
-
-        const left = el("div");
-        left.style.minWidth = "0";
-        left.append(
-          el("div", "skill-name", `/${sk.name}`),
-          el("div", "skill-desc", sk.description || "(no description)")
+        listBox.appendChild(
+          renderSkillRow(sk, false, () => {
+            if (this.composerInputEl) {
+              const prefix = `Use the ${sk.name} skill: `;
+              const cur = this.composerInputEl.value;
+              this.composerInputEl.value = cur ? `${cur}\n${prefix}` : prefix;
+              this.autoGrowTextarea();
+              this.composerInputEl.focus();
+            }
+            dlg.close();
+            this.showToast(`Inserted skill: ${sk.name}`);
+          })
         );
-        const scope = el("span", "tag", sk.scope.toUpperCase());
-        item.append(left, scope);
-        listBox.appendChild(item);
       }
       skillsSec.appendChild(listBox);
     }
@@ -1652,13 +1771,6 @@ export class PocketApp {
     if (!dlg) return;
     clear(dlg);
 
-    const head = el("div", "sheet-head");
-    head.append(el("span", "", `! TOOL APPROVALS (${this.approvals.length})`));
-    const closeBtn = el("button", "btn sm", "CLOSE");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => dlg.close());
-    head.appendChild(closeBtn);
-
     const body = el("div", "sheet-body");
     if (this.approvals.length === 0) {
       body.appendChild(el("p", "mono muted", "No pending approvals."));
@@ -1668,51 +1780,32 @@ export class PocketApp {
         const top = el("div", "row-between mono");
         top.append(el("strong", "", `TOOL: ${req.toolName}`), el("span", "muted", req.source.toUpperCase()));
         card.appendChild(top);
-        if (req.cwd) {
-          card.appendChild(el("div", "mono muted", `cwd: ${req.cwd}`));
-        }
-        if (req.args) {
-          const pre = el("pre", "fold-body", JSON.stringify(req.args, null, 2));
-          card.appendChild(pre);
-        }
+        if (req.cwd) card.appendChild(el("div", "mono muted", `cwd: ${req.cwd}`));
+        if (req.args) card.appendChild(el("pre", "fold-body", JSON.stringify(req.args, null, 2)));
         const actions = el("div", "opt-grid-2");
-        const allowBtn = el("button", "btn primary", "[ ALLOW ONCE ]");
-        allowBtn.type = "button";
-        allowBtn.addEventListener("click", async () => {
-          allowBtn.disabled = true;
-          try {
-            await resolveApproval(req.id, "allow");
-            this.approvals = this.approvals.filter((a) => a.id !== req.id);
-            this.updateApprovalStrip();
-            if (this.approvals.length === 0) dlg.close();
-            else this.renderApprovalDialogBody();
-          } catch (err) {
-            this.showToast((err as Error).message);
-            allowBtn.disabled = false;
-          }
-        });
-        const denyBtn = el("button", "btn", "[ DENY ]");
-        denyBtn.type = "button";
-        denyBtn.addEventListener("click", async () => {
-          denyBtn.disabled = true;
-          try {
-            await resolveApproval(req.id, "deny");
-            this.approvals = this.approvals.filter((a) => a.id !== req.id);
-            this.updateApprovalStrip();
-            if (this.approvals.length === 0) dlg.close();
-            else this.renderApprovalDialogBody();
-          } catch (err) {
-            this.showToast((err as Error).message);
-            denyBtn.disabled = false;
-          }
-        });
-        actions.append(allowBtn, denyBtn);
+        const decide = (cls: string, label: string, decision: "allow" | "deny") => {
+          const b = mkBtn(cls, label, async () => {
+            b.disabled = true;
+            try {
+              await resolveApproval(req.id, decision);
+              this.approvals = this.approvals.filter((a) => a.id !== req.id);
+              this.updateApprovalStrip();
+              if (this.approvals.length === 0) dlg.close();
+              else this.renderApprovalDialogBody();
+            } catch (err) {
+              this.showToast((err as Error).message);
+              b.disabled = false;
+            }
+          });
+          return b;
+        };
+        actions.append(decide("btn primary", "[ ALLOW ONCE ]", "allow"), decide("btn", "[ DENY ]", "deny"));
         card.appendChild(actions);
         body.appendChild(card);
       }
     }
 
-    dlg.append(head, body);
+    dlg.append(sheetHead(`! TOOL APPROVALS (${this.approvals.length})`, "CLOSE", dlg), body);
   }
 
   private openArtifactsDialog(): void {
@@ -1720,13 +1813,6 @@ export class PocketApp {
     if (!dlg || !this.selectedId || this.artifacts.length === 0) return;
     const convId = this.selectedId;
     clear(dlg);
-
-    const head = el("div", "sheet-head");
-    head.append(el("span", "", `ARTIFACTS (${this.artifacts.length})`));
-    const closeBtn = el("button", "btn sm", "CLOSE");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => dlg.close());
-    head.appendChild(closeBtn);
 
     const body = el("div", "sheet-body");
     const tabs = el("div", "artifact-tabs");
@@ -1757,11 +1843,11 @@ export class PocketApp {
         const text = await fetchArtifactText(convId, art.path);
         if (seq !== loadSeq) return;
         clear(viewer);
-        if (art.name.endsWith(".md") || art.contentType.includes("markdown")) {
-          viewer.appendChild(renderMarkdown(text));
-        } else {
-          viewer.appendChild(el("pre", "fold-body", text));
-        }
+        viewer.appendChild(
+          art.name.endsWith(".md") || art.contentType.includes("markdown")
+            ? renderMarkdown(text)
+            : el("pre", "fold-body", text)
+        );
       } catch (err) {
         if (seq !== loadSeq) return;
         clear(viewer);
@@ -1770,15 +1856,13 @@ export class PocketApp {
     };
 
     for (const art of this.artifacts) {
-      const tab = el("button", "tag", art.name);
-      tab.type = "button";
+      const tab = mkBtn("tag", art.name, () => void loadArt(art));
       tab.dataset.path = art.path;
-      tab.addEventListener("click", () => void loadArt(art));
       tabs.appendChild(tab);
     }
 
     body.append(tabs, viewer);
-    dlg.append(head, body);
+    dlg.append(sheetHead(`ARTIFACTS (${this.artifacts.length})`, "CLOSE", dlg), body);
     if (!dlg.open) dlg.showModal();
     void loadArt(this.artifacts[0]);
   }
@@ -1794,13 +1878,6 @@ export class PocketApp {
     const dlg = this.settingsDialogEl;
     if (!dlg) return;
     clear(dlg);
-
-    const head = el("div", "sheet-head");
-    head.append(el("span", "", "HOST SETTINGS"));
-    const closeBtn = el("button", "btn sm", "CLOSE");
-    closeBtn.type = "button";
-    closeBtn.addEventListener("click", () => dlg.close());
-    head.appendChild(closeBtn);
 
     const body = el("div", "sheet-body");
 
@@ -1831,25 +1908,25 @@ export class PocketApp {
         el("div", "mono", "MOBILE APPROVAL MODE"),
         el("div", "muted", "Pause desktop tool calls for phone approval")
       );
-      const toggle = el(
-        "button",
-        this.host.mobileApprovalMode ? "btn primary sm" : "btn sm",
-        this.host.mobileApprovalMode ? "ON" : "OFF"
+      row.append(
+        label,
+        mkBtn(
+          this.host.mobileApprovalMode ? "btn primary sm" : "btn sm",
+          this.host.mobileApprovalMode ? "ON" : "OFF",
+          async () => {
+            if (!this.host) return;
+            const next = !this.host.mobileApprovalMode;
+            try {
+              await updateMobileSettings({ mobileApprovalMode: next });
+              this.host.mobileApprovalMode = next;
+              this.renderSettingsDialogBody();
+              this.showToast(`Mobile Approval Mode: ${next ? "ON" : "OFF"}`);
+            } catch (err) {
+              this.showToast((err as Error).message);
+            }
+          }
+        )
       );
-      toggle.type = "button";
-      toggle.addEventListener("click", async () => {
-        if (!this.host) return;
-        const next = !this.host.mobileApprovalMode;
-        try {
-          await updateMobileSettings({ mobileApprovalMode: next });
-          this.host.mobileApprovalMode = next;
-          this.renderSettingsDialogBody();
-          this.showToast(`Mobile Approval Mode: ${next ? "ON" : "OFF"}`);
-        } catch (err) {
-          this.showToast((err as Error).message);
-        }
-      });
-      row.append(label, toggle);
       approvalCard.appendChild(row);
       body.appendChild(approvalCard);
     }
@@ -1857,45 +1934,41 @@ export class PocketApp {
     const pushCard = el("div", "card-box");
     pushCard.appendChild(el("div", "mono", "WEB PUSH ALERTS (IOS PWA)"));
     const pushActions = el("div", "opt-grid-2");
-    const subBtn = el("button", "btn sm", "ENABLE PUSH");
-    subBtn.type = "button";
-    subBtn.addEventListener("click", async () => {
-      try {
-        await subscribeWebPush();
-        this.showToast("Web Push enabled.");
-      } catch (err) {
-        this.showToast((err as Error).message);
-      }
-    });
-    const testBtn = el("button", "btn sm", "TEST ALERT");
-    testBtn.type = "button";
-    testBtn.addEventListener("click", async () => {
-      try {
-        await sendTestPush();
-        this.showToast("Test push sent.");
-      } catch (err) {
-        this.showToast((err as Error).message);
-      }
-    });
-    pushActions.append(subBtn, testBtn);
+    pushActions.append(
+      mkBtn("btn sm", "ENABLE PUSH", async () => {
+        try {
+          await subscribeWebPush();
+          this.showToast("Web Push enabled.");
+        } catch (err) {
+          this.showToast((err as Error).message);
+        }
+      }),
+      mkBtn("btn sm", "TEST ALERT", async () => {
+        try {
+          await sendTestPush();
+          this.showToast("Test push sent.");
+        } catch (err) {
+          this.showToast((err as Error).message);
+        }
+      })
+    );
     pushCard.appendChild(pushActions);
     body.appendChild(pushCard);
 
-    const signOutBtn = el("button", "btn", "SIGN OUT & REVOKE DEVICE");
-    signOutBtn.type = "button";
-    signOutBtn.addEventListener("click", async () => {
-      try {
-        await logoutSession();
-      } catch {
-        // ignore network error during logout
-      }
-      dlg.close();
-      this.disconnectWS?.();
-      this.authState = "unauthenticated";
-      this.renderAuthScreen();
-    });
-    body.appendChild(signOutBtn);
+    body.appendChild(
+      mkBtn("btn", "SIGN OUT & REVOKE DEVICE", async () => {
+        try {
+          await logoutSession();
+        } catch {
+          // ignore network error during logout
+        }
+        dlg.close();
+        this.disconnectWS?.();
+        this.authState = "unauthenticated";
+        this.renderAuthScreen();
+      })
+    );
 
-    dlg.append(head, body);
+    dlg.append(sheetHead("HOST SETTINGS", "CLOSE", dlg), body);
   }
 }

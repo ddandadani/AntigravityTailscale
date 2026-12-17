@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatModelBadge, groupConversationsByProject } from "./state";
-import type { Conversation, Project } from "./types";
+import {
+  filterSkills,
+  findSlashSkillQuery,
+  formatModelBadge,
+  groupConversationsByProject,
+  parseModelSpec,
+} from "./state";
+import type { Conversation, Project, SkillSummary } from "./types";
 
 function makeConv(overrides: Partial<Conversation> = {}): Conversation {
   return {
@@ -113,6 +119,53 @@ describe("state helpers", () => {
     it("returns model: default for empty or unknown model IDs", () => {
       expect(formatModelBadge("", "high")).toBe("model: default");
       expect(formatModelBadge("unknown-model", "high")).toBe("model: default");
+    });
+  });
+
+  describe("parseModelSpec", () => {
+    it("parses model IDs with thinking suffixes and clamps unsupported xhigh", () => {
+      expect(parseModelSpec("gemini-4-neon-xhigh")).toEqual({
+        model: "gemini-4-neon",
+        thinking: "xhigh",
+      });
+      expect(parseModelSpec("gemini-4-carbon-xhigh")).toEqual({
+        model: "gemini-4-carbon",
+        thinking: "high",
+      });
+      expect(parseModelSpec("gemini-4-carbon-medium")).toEqual({
+        model: "gemini-4-carbon",
+        thinking: "medium",
+      });
+      expect(parseModelSpec("gemini-4-hydrogen")).toEqual({
+        model: "gemini-4-hydrogen",
+        thinking: "high",
+      });
+      expect(parseModelSpec("")).toBeNull();
+      expect(parseModelSpec("unknown-model")).toBeNull();
+    });
+  });
+
+  describe("slash skill query & filtering", () => {
+    it("detects / queries at start or after whitespace and ignores paths inside words", () => {
+      expect(findSlashSkillQuery("/", 1)).toEqual({ start: 0, query: "" });
+      expect(findSlashSkillQuery("/dep", 4)).toEqual({ start: 0, query: "dep" });
+      expect(findSlashSkillQuery("please run /cit", 15)).toEqual({ start: 11, query: "cit" });
+      expect(findSlashSkillQuery("https://example.com/path", 24)).toBeNull();
+      expect(findSlashSkillQuery("/deploy done", 12)).toBeNull();
+    });
+
+    it("prioritizes prefix matches over substring matches", () => {
+      const skills: SkillSummary[] = [
+        { name: "auto-deploy", description: "CI helper", scope: "global" },
+        { name: "deploy-check", description: "Verify release", scope: "project" },
+        { name: "lint", description: "Check deploy config", scope: "plugin" },
+      ];
+      expect(filterSkills(skills, "dep").map((s) => s.name)).toEqual([
+        "deploy-check",
+        "auto-deploy",
+        "lint",
+      ]);
+      expect(filterSkills(skills, "", 2)).toHaveLength(2);
     });
   });
 });

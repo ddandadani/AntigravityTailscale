@@ -245,3 +245,38 @@ func TestPaginateSteps_ReturnsLatestTailAndSupportsBeforeStep(t *testing.T) {
 		t.Fatalf("afterStep=340 bounds: [%d..%d], want [341..349]", tail[0].StepIndex, tail[len(tail)-1].StepIndex)
 	}
 }
+
+func TestConversationService_UpdateModelAndModeEnforcesTurboPolicy(t *testing.T) {
+	cfg := newTestConfigStore(t)
+	appClient := app.NewLSClient("", "", cfg.BrainDir)
+	acpMgr, err := acp.NewManager(filepath.Join(cfg.DataDir, "acp_sessions.json"), nil, nil, acp.Callbacks{})
+	if err != nil {
+		t.Fatalf("acp.NewManager: %v", err)
+	}
+	defer acpMgr.Shutdown()
+
+	convSvc := NewConversationService(cfg, appClient, acpMgr, nil)
+
+	// Host-gated turbo must be rejected on Update() and ContinueInACP() when AllowRemoteTurbo is false.
+	turbo := "turbo"
+	_, err = convSvc.Update(context.Background(), "acp_nonexistent", UpdateConversationInput{
+		Mode: &turbo,
+	})
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("Update(mode=turbo) with AllowRemoteTurbo=false err=%v, want ErrForbidden", err)
+	}
+
+	_, err = convSvc.ContinueInACP(context.Background(), "conv-123", "", "gemini-4-neon", "high", "turbo", "hello")
+	if !errors.Is(err, model.ErrForbidden) {
+		t.Fatalf("ContinueInACP(mode=turbo) with AllowRemoteTurbo=false err=%v, want ErrForbidden", err)
+	}
+
+	// Invalid model specs must be rejected cleanly on Update().
+	badModel := "gemini-4-neon;whoami"
+	_, err = convSvc.Update(context.Background(), "acp_nonexistent", UpdateConversationInput{
+		Model: &badModel,
+	})
+	if !errors.Is(err, model.ErrBadRequest) {
+		t.Fatalf("Update(badModel) err=%v, want ErrBadRequest", err)
+	}
+}

@@ -2,6 +2,7 @@ import type {
   Conversation,
   ExecutionMode,
   Project,
+  SkillSummary,
   ThinkingLevel,
 } from "./types";
 
@@ -120,4 +121,44 @@ export function formatModelBadge(modelId: string, thinking: ThinkingLevel): stri
   if (!opt.supportsThinking) return opt.label.toLowerCase();
   const level = !opt.supportsXHigh && thinking === "xhigh" ? "high" : thinking;
   return `${opt.label.toLowerCase()} · ${level}`;
+}
+
+export function parseModelSpec(raw?: string): { model: string; thinking: ThinkingLevel } | null {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s) return null;
+  const m = s.match(/^(.*)-(low|medium|high|xhigh)$/);
+  const base = m ? m[1] : s;
+  const opt = MODEL_OPTIONS.find((o) => o.id === base);
+  if (!opt || !opt.id) return null;
+  let thinking: ThinkingLevel = (m ? m[2] : "high") as ThinkingLevel;
+  if (!opt.supportsXHigh && thinking === "xhigh") thinking = "high";
+  return { model: opt.id, thinking };
+}
+
+export function findSlashSkillQuery(
+  text: string,
+  cursorPos: number
+): { start: number; query: string } | null {
+  const before = text.slice(0, Math.max(0, cursorPos));
+  const m = before.match(/(?:^|\s)\/([a-zA-Z0-9_-]*)$/);
+  if (!m) return null;
+  const slashIdx = before.lastIndexOf("/");
+  return { start: slashIdx, query: m[1] };
+}
+
+export function filterSkills(
+  skills: readonly SkillSummary[],
+  query: string,
+  limit = 6
+): SkillSummary[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return skills.slice(0, limit);
+  const starts: SkillSummary[] = [];
+  const contains: SkillSummary[] = [];
+  for (const sk of skills) {
+    const name = sk.name.toLowerCase();
+    if (name.startsWith(q)) starts.push(sk);
+    else if (name.includes(q) || (sk.description || "").toLowerCase().includes(q)) contains.push(sk);
+  }
+  return starts.concat(contains).slice(0, limit);
 }

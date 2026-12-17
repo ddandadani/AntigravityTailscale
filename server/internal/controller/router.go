@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/antigravity-pocket/antigravity-pocket/server/internal/adapter/app"
 	"github.com/antigravity-pocket/antigravity-pocket/server/internal/model"
 	"github.com/antigravity-pocket/antigravity-pocket/server/internal/service"
 	"github.com/antigravity-pocket/antigravity-pocket/server/internal/store"
@@ -357,7 +356,7 @@ func (rt *Router) handleGetFullStep(w http.ResponseWriter, r *http.Request) {
 
 func (rt *Router) handleUpdateConversation(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var patch app.UpdateAnnotations
+	var patch service.UpdateConversationInput
 	if err := decodeStrictJSON(w, r, &patch, false); err != nil {
 		writeDecodeError(w, err)
 		return
@@ -402,15 +401,17 @@ func (rt *Router) handleSendMessage(w http.ResponseWriter, r *http.Request) {
 func (rt *Router) handleContinueInACP(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Cwd    string `json:"cwd"`
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
+		Cwd      string `json:"cwd"`
+		Model    string `json:"model"`
+		Thinking string `json:"thinking"`
+		Mode     string `json:"mode"`
+		Prompt   string `json:"prompt"`
 	}
 	if err := decodeStrictJSON(w, r, &body, false); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
-	conv, err := rt.convSvc.ContinueInACP(r.Context(), id, body.Cwd, body.Model, body.Prompt)
+	conv, err := rt.convSvc.ContinueInACP(r.Context(), id, body.Cwd, body.Model, body.Thinking, body.Mode, body.Prompt)
 	if err != nil {
 		writeDomainError(w, err)
 		return

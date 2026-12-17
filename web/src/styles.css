@@ -979,6 +979,25 @@ dialog.sheet::backdrop {
   background: var(--surface-2);
 }
 
+.skill-popup {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.skill-item.active {
+  background: var(--inv-bg);
+  color: var(--inv-text);
+}
+
+.skill-item.active .skill-desc,
+.skill-item.active .tag {
+  color: var(--inv-text);
+  border-color: var(--inv-text);
+  background: transparent;
+}
+
 .skill-name {
   font-family: var(--font-mono);
   font-size: 12px;
